@@ -2,14 +2,20 @@ export const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:616
 export const STORAGE_BASE = process.env.NEXT_PUBLIC_STORAGE_URL || 'http://localhost:6162';
 
 /**
- * Safely converts any stored path (relative or legacy absolute Windows/Unix path)
- * into a reachable static URL on the backend storage server.
+ * Safely converts any stored path (Vercel Blob proxy path, external URL, or legacy local path)
+ * into a reachable URL. Private Vercel Blob paths ("storage/blob/...") stream same-origin
+ * through Next.js /api/blob/* (which transparently falls back to STORAGE_BASE if needed).
  */
 export function resolveStorageUrl(rawPath?: string | null): string {
   if (!rawPath) return '';
   const normalized = rawPath.replace(/\\/g, '/').trim();
   if (!normalized) return '';
   if (/^https?:\/\//i.test(normalized)) return normalized;
+
+  const blobMatch = normalized.match(/(?:^|\/)storage\/blob\/(.+)$/i);
+  if (blobMatch && blobMatch[1]) {
+    return `/api/blob/${blobMatch[1].replace(/^\/+/, '')}`;
+  }
 
   const storageMatch = normalized.match(/(?:^|\/)((?:storage|uploads)\/.+)$/i);
   const rel = storageMatch

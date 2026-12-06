@@ -3,7 +3,7 @@
 import React, { useState, useRef, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { fetchWithAuth } from '../../../lib/api';
+import { fetchWithAuth, getAuthToken } from '../../../lib/api';
 import { AssignedExam } from '../../../lib/types';
 import {
   Upload,
@@ -123,6 +123,38 @@ function StudentSubmitContent() {
     setRotationDegrees((prev) => (prev + 90) % 360);
   };
 
+  const uploadViaFrontendBlob = async (
+    file: File,
+    examId: string,
+  ): Promise<{ storedPath: string; fileType: string; fileSize: number } | null> => {
+    const token = getAuthToken();
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('examId', examId);
+
+    const res = await fetch('/api/blob/upload', {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      body: formData,
+    });
+
+    if (res.status === 503) {
+      // Frontend Blob token not configured — let caller fall back to backend upload
+      return null;
+    }
+
+    if (!res.ok) {
+      let msg = `Blob upload failed (${res.status})`;
+      try {
+        const errJson = await res.json();
+        msg = errJson.message || msg;
+      } catch (_) {}
+      throw new Error(msg);
+    }
+
+    return res.json();
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
@@ -136,23 +168,55 @@ function StudentSubmitContent() {
     setSubmitting(true);
     try {
       if (submissionMode === 'CAMERA' && capturedImageBase64) {
-        await fetchWithAuth(`/submissions/exam/${selectedExamId}/camera`, {
-          method: 'POST',
-          body: JSON.stringify({
-            image: capturedImageBase64,
-            rotationDegrees,
-          }),
+        const blobResp = await fetch(capturedImageBase64);
+        const imageBlob = await blobResp.blob();
+        const cameraFile = new File([imageBlob], `camera_capture_${Date.now()}.png`, {
+          type: 'image/png',
         });
+
+        const uploaded = await uploadViaFrontendBlob(cameraFile, selectedExamId);
+        if (uploaded) {
+          await fetchWithAuth(`/submissions/exam/${selectedExamId}/blob`, {
+            method: 'POST',
+            body: JSON.stringify({
+              blobPath: uploaded.storedPath,
+              fileType: uploaded.fileType,
+              fileSize: uploaded.fileSize,
+              rotationDegrees,
+            }),
+          });
+        } else {
+          await fetchWithAuth(`/submissions/exam/${selectedExamId}/camera`, {
+            method: 'POST',
+            body: JSON.stringify({
+              image: capturedImageBase64,
+              rotationDegrees,
+            }),
+          });
+        }
         setSuccessMsg('Camera scan submitted successfully. Your sheet is queued for evaluation.');
       } else if (selectedFile) {
-        const formData = new FormData();
-        formData.append('file', selectedFile);
-        formData.append('rotationDegrees', String(rotationDegrees));
+        const uploaded = await uploadViaFrontendBlob(selectedFile, selectedExamId);
+        if (uploaded) {
+          await fetchWithAuth(`/submissions/exam/${selectedExamId}/blob`, {
+            method: 'POST',
+            body: JSON.stringify({
+              blobPath: uploaded.storedPath,
+              fileType: uploaded.fileType,
+              fileSize: uploaded.fileSize,
+              rotationDegrees,
+            }),
+          });
+        } else {
+          const formData = new FormData();
+          formData.append('file', selectedFile);
+          formData.append('rotationDegrees', String(rotationDegrees));
 
-        await fetchWithAuth(`/submissions/exam/${selectedExamId}/upload`, {
-          method: 'POST',
-          body: formData,
-        });
+          await fetchWithAuth(`/submissions/exam/${selectedExamId}/upload`, {
+            method: 'POST',
+            body: formData,
+          });
+        }
         setSuccessMsg('OMR sheet uploaded successfully. Your sheet is queued for evaluation.');
       } else {
         throw new Error('Please choose a file or capture a sheet with your camera.');
