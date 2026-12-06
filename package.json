@@ -6,6 +6,7 @@
     "dev": "next dev -p 5253",
     "build": "next build",
     "start": "next start -p 5253",
+    "start:render": "next start -p $PORT",
     "lint": "next lint"
   },
   "dependencies": {
